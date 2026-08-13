@@ -1,0 +1,99 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Work out the version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          } else {
+            $v = "1.0.0-ci.${{ github.run_number }}"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "file_version=$($v.Split('-')[0])" >> $env:GITHUB_OUTPUT
+          Write-Host "Building $v"
+
+      - name: Publish (x64)
+        shell: pwsh
+        run: |
+          dotnet publish src/AirBoost/AirBoost.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:Version=${{ steps.version.outputs.file_version }} `
+            -o publish/win-x64
+
+      - name: Publish (arm64)
+        shell: pwsh
+        run: |
+          dotnet publish src/AirBoost/AirBoost.csproj `
+            -c Release -r win-arm64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:Version=${{ steps.version.outputs.file_version }} `
+            -o publish/win-arm64
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe" `
+            /DAppVersion=${{ steps.version.outputs.file_version }} `
+            /DSourceDir=..\publish\win-x64 `
+            installer\AirBoost.iss
+
+      - name: Zip the portable builds
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path publish/win-x64/*   -DestinationPath "dist/AirBoost-${{ steps.version.outputs.version }}-portable-x64.zip"   -Force
+          Compress-Archive -Path publish/win-arm64/* -DestinationPath "dist/AirBoost-${{ steps.version.outputs.version }}-portable-arm64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AirBoost-${{ steps.version.outputs.version }}
+          path: dist/*
+
+      - name: Publish a release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            **AirBoost ${{ steps.version.outputs.version }}** — fixes low AirPods / Bluetooth headphone volume on Windows 10 and 11.
+
+            - `AirBoost-*-Setup-x64.exe` — installer (most people want this)
+            - `AirBoost-*-portable-*.zip` — no install, just unzip and run
+
+            The binaries are not code-signed, so SmartScreen will show "Windows protected your PC" on
+            first run: **More info → Run anyway**.
